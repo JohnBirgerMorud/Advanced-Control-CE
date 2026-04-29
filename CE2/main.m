@@ -57,6 +57,20 @@ C_cl = C;
 D_cl = D;
 
 
+%%
+n=size(A_cl, 1);
+m = size(B,2);
+gamma2=sdpvar(1,1);
+P=sdpvar(n,n,'symmetric');
+lmi=[A_cl*P + P*A_cl' + B*B', P*B;
+    B'*P, -gamma2*eye(size(B,2))] <= 0;
+lmi=[lmi, P>=0];
+options=sdpsettings('solver','mosek');
+optimize(lmi,gamma2,options);
+gamma=sqrt(value(gamma2));
+
+
+
 %% Functions
 function G = getNonParametricModel(y, u, Ts)
     Z = detrend ( iddata (y , u , Ts , 'Period', 8191) ) ;
