@@ -45,8 +45,8 @@ aux1 = [0.1, 351];
 aux2 = [0.1, 745];
 
 % more auxilliary poles
-aux3 = [0.5, 200];
-aux4 = [0.6, 800];
+aux3 = [0.35, 200];
+aux4 = [0.05, 730];
 
 Pf1 = discretePolesFromWnZeta(aux1(1), aux1(2), Ts);
 Pf2 = discretePolesFromWnZeta(aux2(1), aux2(2), Ts);
@@ -57,7 +57,7 @@ Pf = conv(Pf, Pf3);
 Pf = conv(Pf, Pf4);
 
 
-% Adjust the controller
+%% Adjust the controller
 Hs = [];
 Hr = [1 1]; % 1 + q^-1
 [R, S] = poleplace(A, B, Hr, Hs, Pd, Pf);
@@ -76,14 +76,14 @@ Pdes(end+1:N) = 0;
 
 err = norm(Pcl - Pdes);
 
-% Choose T such that tracking and regulation is equal
+%% Choose T such that tracking and regulation is equal
 q = 1;
 T = polyval(fliplr(R), q^-1);
 
 CL = tf (conv(T,B),Pcl,Ts,'variable','z^-1');
 step(CL);
 
-% Check sensitivity functions
+%% Check sensitivity functions
 S_yv = tf(conv(A,S), Pcl, Ts, 'Variable', 'z^-1');
 S_uv = tf(conv(A,R), Pcl, Ts, 'Variable', 'z^-1');
 
@@ -94,6 +94,260 @@ U_inf_dB = 20*log10(U_inf);
 fprintf("Modulus margin M = %.4f\n", M);
 fprintf("||U||_inf = %.4f\n", U_inf);
 fprintf("||U||_inf = %.2f dB\n", U_inf_dB);
+
+%% Q-parameterization
+[num, den] = tfdata(S_uv, 'v');
+[Aq, Bq, Cq, Dq] = tf2ss(num, den);
+
+
+%% W1
+
+%% Q-parameterization using bounded real lemma
+
+yalmip('clear')
+
+R0 = R;
+S0 = S;
+
+nq = 5;
+Q = sdpvar(1,nq+1,'full');
+
+gamma = sdpvar(1);
+
+% Numerators
+S_num = polyadd(conv(A,S0), -conv_sdp(conv(A,B),Q));
+U_num = polyadd(conv(A,R0),  conv_sdp(conv(A,A),Q));
+
+% Weighted sensitivity W1*S
+[numW1, denW1] = tfdata(W1z, 'v');
+
+WS_num = conv_sdp(numW1, S_num);
+WS_den = conv(denW1, Pcl);
+
+% U transfer function
+U_den = Pcl;
+
+% Convert to controllable canonical form
+[Au, Bu, Cu, Du] = canon_qminus_sdp(U_num, U_den);
+[As, Bs, Cs, Ds] = canon_qminus_sdp(WS_num, WS_den);
+
+% SDP variables for bounded-real lemma
+nu = size(Au,1);
+ns = size(As,1);
+
+Pu = sdpvar(nu,nu,'symmetric');
+Ps = sdpvar(ns,ns,'symmetric');
+
+epsi = 1e-8;
+
+LMI_U = [Au'*Pu*Au - Pu,     Au'*Pu*Bu,          Cu';
+         Bu'*Pu*Au,          Bu'*Pu*Bu - gamma,  Du';
+         Cu,                 Du,                -gamma];
+
+LMI_WS = [As'*Ps*As - Ps,    As'*Ps*Bs,          Cs';
+          Bs'*Ps*As,         Bs'*Ps*Bs - 1,      Ds';
+          Cs,                Ds,                -1];
+
+Constraints = [
+    Pu >= epsi*eye(nu), ...
+    Ps >= epsi*eye(ns), ...
+    LMI_U <= -epsi*eye(size(LMI_U)), ...
+    LMI_WS <= -epsi*eye(size(LMI_WS)), ...
+    gamma >= 0 ...
+];
+
+options = sdpsettings('solver','mosek','verbose',1);
+sol = optimize(Constraints, gamma, options);
+
+Q_opt = value(Q);
+gamma_opt = value(gamma);
+
+R_opt = polyadd(R0, conv(A,Q_opt));
+S_opt = polyadd(S0, -conv(B,Q_opt));
+
+%% test if poles are same
+AS = conv(A,S_opt);
+BR = conv(B,R_opt);
+
+N = max([length(AS), length(BR), length(Pcl)]);
+AS(end+1:N) = 0;
+BR(end+1:N) = 0;
+
+Ptest = Pcl;
+Ptest(end+1:N) = 0;
+
+fprintf('error after Q-param = %.2e\n', norm(AS + BR - Ptest));
+
+
+%% Compare and plot
+S_yvQ = tf(conv(A,S_opt), Pcl, Ts);
+U_yvQ = tf(conv(A,R_opt), Pcl, Ts);
+
+figure;
+bodemag(S_yv, S_yvQ);
+grid on;
+legend('Initial RST','Q-param RST');
+title('Output sensitivity');
+
+figure;
+bodemag(S_uv, U_yvQ);
+grid on;
+legend('Initial RST','Q-param RST');
+title('Input sensitivity');
+
+
+%% 
+S_yv0 = tf(conv(A,S0), Pcl, Ts);
+U_yv0 = tf(conv(A,R0), Pcl, Ts);
+T0    = tf(conv(B,R0), Pcl, Ts);
+
+S_yvQ = tf(conv(A,S_opt), Pcl, Ts);
+U_yvQ = tf(conv(A,R_opt), Pcl, Ts);
+TQ    = tf(conv(B,R_opt), Pcl, Ts);
+
+rob0 = norm(W2ss*T0, inf);
+robQ = norm(W2ss*TQ, inf);
+
+
+
+M0 = 1/norm(S_yv0, inf);
+MQ = 1/norm(S_yvQ, inf);
+
+U0 = norm(U_yv0, inf);
+UQ = norm(U_yvQ, inf);
+
+W1S0 = norm(W1z*S_yv0, inf);
+W1SQ = norm(W1z*S_yvQ, inf);
+
+fprintf('Initial ||W1*S||_inf = %.4f\n', W1S0);
+fprintf('Q-param ||W1*S||_inf = %.4f\n', W1SQ);
+
+fprintf('Initial ||U||_inf = %.2f dB\n', 20*log10(U0));
+fprintf('Q-param ||U||_inf = %.2f dB\n', 20*log10(UQ));
+
+fprintf('Initial modulus margin = %.4f\n', M0);
+fprintf('Q-param modulus margin = %.4f\n', MQ);
+
+if robQ < 1
+    fprintf('Q-param controller is robust for multiplicative uncertainty.\n');
+else
+    fprintf('Q-param controller is NOT robust for multiplicative uncertainty.\n');
+end
+
+
+%% Helpers
+function [Ac,Bc,Cc,Dc] = canon_qminus_sdp(num, den)
+    % G(q^-1) = (b0 + b1 q^-1 + ... + bm q^-m) /
+    %           (1  + a1 q^-1 + ... + an q^-n)
+    %
+    % If m > n, pad denominator with zeros.
+    % This gives a valid non-minimal realization with extra delay states.
+
+    den = reshape(den,1,[]);
+    num = reshape(num,1,[]);
+
+    % Normalize denominator
+    den0 = den(1);
+    den = den / den0;
+    num = num / den0;
+
+    % Match orders by padding the shorter polynomial
+    N = max(length(num), length(den));
+
+    if length(num) < N
+        num(end+1:N) = 0;
+    end
+
+    if length(den) < N
+        den(end+1:N) = 0;
+    end
+
+    n = N - 1;
+
+    a = den(2:end);      % [a1 ... an]
+    b0 = num(1);
+    b = num(2:end);      % [b1 ... bn]
+
+    Ac = zeros(n,n);
+    Ac(1,:) = -a;
+
+    if n > 1
+        Ac(2:end,1:end-1) = eye(n-1);
+    end
+
+    Bc = zeros(n,1);
+    Bc(1) = 1;
+
+    Cc = b - b0*a;
+    Dc = b0;
+end
+
+function c = conv_sdp(a,b)
+    % Convolution where a is numeric and b may contain sdpvar variables
+
+    c = sdpvar(1, length(a) + length(b) - 1, 'full');
+
+    for k = 1:length(c)
+        temp = 0;
+        for i = 1:length(a)
+            j = k - i + 1;
+            if j >= 1 && j <= length(b)
+                temp = temp + a(i)*b(j);
+            end
+        end
+        c(k) = temp;
+    end
+end
+
+function c = polyadd(a,b)
+    N = max(length(a), length(b));
+
+    a = reshape(a,1,[]);
+    b = reshape(b,1,[]);
+
+    if length(a) < N
+        a(end+1:N) = 0;
+    end
+    if length(b) < N
+        b(end+1:N) = 0;
+    end
+
+    c = a + b;
+end
+
+function val = evalPoly(poly, qinv)
+    val = 0;
+    for i = 1:length(poly)
+        val = val + poly(i)*qinv^(i-1);
+    end
+end
+
+
+%%
+% yalmip('clear')
+% n = size(A,1);
+% m = size(B,2);
+% L = sdpvar(n, n, 'symmetric');
+% Y = sdpvar(m, n, 'full');
+% Z = sdpvar(m, m,'symmetric');
+% 
+% obj = trace(C*L*C') + trace(Z);
+% epsilon = 1e-06;
+% lmi1 = A*L + L*A' - B*Y - Y'*B' + B*B';
+% lmi = [
+%     L >= epsilon*eye(n), ...
+%     lmi1 <= -epsilon*eye(n), ...
+%     [Z Y; Y' L] >= epsilon*eye(m+n)
+% ];
+% 
+% options = sdpsettings('solver','mosek');
+% 
+% sol = optimize(lmi,obj,options);
+% 
+% Lval = value(L);
+% Yval = value(Y);
+% 
+% K_sdp = Yval / Lval;
 
 %% Get Dicrete Poles from wn and zeta
 function P = discretePolesFromWnZeta(zeta, wn, Ts)
