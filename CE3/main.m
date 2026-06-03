@@ -44,7 +44,7 @@ G_nom = (parametric_1 + parametric_2 + parametric_3) / 3;
 N = 6;
 [~, info] = ucover(Gmm, G_nom, N);
 W2opt = info.W1opt;
-W2ss = ss(info.W1);
+% W2ss = ss(info.W1);
 
 w = logspace(-1, log10(pi/Ts), 2000);
 rel_1 = minreal((parametric_1 - G_nom)/G_nom);
@@ -326,12 +326,15 @@ omegas = unique([
 ])';
 
 s = tf('s');
-wb_dd = 2.5;
-W1_inv_dd = (0.95*s + 1e-4) / (0.5*(s + wb_dd));
+wb_dd = 5.0;
+% W1_inv_dd = (0.95*s + 1e-4) / (0.5*(s + wb_dd));
+W1_inv_dd = (0.95*s + 1e-2) / (0.5*(s + wb_dd));
 W1_dd = ss(c2d(inv(W1_inv_dd), Ts, 'tustin'));
 
 W2s_dd = 10^(-10/20) * (s + 1) / (s/1000 + 1);
-W2_dd = ss(c2d(W2s_dd, Ts, 'tustin'));
+% W2_dd = ss(c2d(W2s_dd, Ts, 'tustin'));
+W2_dd = W2ss;
+
 w_dd = logspace(-1, log10(pi/Ts), 2000);
 rel_max_dd = max([ ...
     squeeze(abs(freqresp(rel_1, w_dd))), ...
@@ -350,27 +353,53 @@ if any(abs(pole(feedback(G_nom * K_init, 1))) >= 1)
     end
 end
 
+
+
 %% 2.4.1 Multiplicative uncertainty
-P_perf = mktito([W1_dd, -W1_dd*G_nom; tf(1, 1, Ts), -G_nom], 1, 1);
-P_rs   = mktito([tf(0, 1, Ts), W2_dd*G_nom; tf(1, 1, Ts), -G_nom], 1, 1);
+% G = [W1_dd, -W1_dd*G_nom; 
+%     tf(1, 1, Ts), -G_nom];
+ctr_order = 5;
+ny = 1;
+nu = 1;
+
+G_S = [W1_dd, -W1_dd*G_nom; 
+    1, -G_nom];
+
+G_T = [ 0,      W2_dd*G_nom;
+        eye(ny),      -G_nom  ];
+
+% G_mix = [
+%     W1_dd,        -W1_dd*G_nom;
+%     0,        W2_dd*G_nom;
+%     1,        -G_nom
+% ];
+
+% P_perf = mktito([W1_dd, -W1_dd*G_nom; tf(1, 1, Ts), -G_nom], 1, 1);
+% P_rs   = mktito([tf(0, 1, Ts), W2_dd*G_nom; tf(1, 1, Ts), -G_nom], 1, 1);
+H_S = mktito(G_S, ny, nu);
+H_T = mktito(G_T, ny, nu);
+H_mix = mktito(G_mix, ny, nu);
 
 yalmip('clear');
-Kobj = datadriven.Controller.SS(5, 1, 1, Ts);
+Kobj = datadriven.Controller.SS(ctr_order, ny, nu, Ts);
 Kobj.setinitial(K_init);
 syn = Synthesiser(Kobj);
-syn.add_Hinf_objective(P_perf, omegas);
-syn.add_Hinf_constraint(P_rs, omegas);
-syn.ensure_controller_stability(omegas);
-K_dd_mult = syn.synthesise('maxIter', 40).Controller;
 
+% syn.add_Hinf_objective(H_mix, omegas);
+syn.add_Hinf_objective(H_S, omegas);
+syn.add_Hinf_constraint(H_T, omegas);
+syn.ensure_controller_stability(omegas);
+K_dd_mult = syn.synthesise('maxIter', 100).Controller;
+
+%%
 S_dd_mult = feedback(1, G_nom*K_dd_mult);
 T_dd_mult = feedback(G_nom*K_dd_mult, 1);
 U_dd_mult = feedback(K_dd_mult, G_nom);
 [y_mult_chk, ~] = step(T_dd_mult, 5);
 fprintf('2.4.1 order=%d, step_end=%.4f, ||W2*T||=%.4f\n', ...
-    order(K_dd_mult), y_mult_chk(end), norm(W2_dd*T_dd_mult, inf));
+order(K_dd_mult), y_mult_chk(end), norm(W2_dd*T_dd_mult, inf));
 
-[y_mult, t_mult] = step(T_dd_mult, 5);
+[y_mult, t_mult] = step(T_dd_mult, 50);
 plotForReport([-Ts; t_mult], [[y_mult(1); y_mult], [0; ones(length(t_mult), 1)]], ...
     'Time [s]', 'Output', ["y(t)", "r(t)"], 'LineWidth', 2);
 
@@ -382,7 +411,7 @@ bodeValidationPlotForReport( ...
 
 %% 2.4.2 Multimodel uncertainty
 wb_dd_mm = 8;
-W1_dd_mm = ss(c2d(inv((0.95*s + 1e-4) / (0.5*(s + wb_dd_mm))), Ts, 'tustin'));
+W1_dd_mm = ss(c2d(inv((s + 1e-4) / (0.5*(s + wb_dd_mm))), Ts, 'tustin'));
 P_mm = stack(1, ...
     mktito([W1_dd_mm, -W1_dd_mm*parametric_1; tf(1, 1, Ts), -parametric_1], 1, 1), ...
     mktito([W1_dd_mm, -W1_dd_mm*parametric_2; tf(1, 1, Ts), -parametric_2], 1, 1), ...
