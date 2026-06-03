@@ -280,8 +280,8 @@ fprintf('Q-param modulus margin = %.4f\n', MQ);
 
 
 %%
-STR = join ( compose ('%d', typecast (R0(:).' ,'int64 ') ) , ',') ;
-clipboard ('copy ', STR {1})
+STR = join(compose('%d', typecast(double(S_opt(:).'), 'int64')), ',');
+clipboard('copy', STR{1});
 
 %% Test
 w = logspace(log10(1e-3), log10(pi/Ts), 10000);
