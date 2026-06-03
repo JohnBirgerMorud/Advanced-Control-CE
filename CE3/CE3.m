@@ -1,26 +1,26 @@
-
-%% Load data
-data = load("data_position.mat");
-Ts = data.Ts;
-
-y1 = data.data{1}.y;
-u1 = data.data{1}.u;
-
-y2 = data.data{2}.y;
-u2 = data.data{2}.u;
-
-y3 = data.data{3}.y;
-u3 = data.data{3}.u;
-
-
-%% Process data
-
-Gf_1 = getNonParametricModel(y1,u1, Ts);
-Gf_2 = getNonParametricModel(y2,u2, Ts);
-Gf_3 = getNonParametricModel(y3,u3, Ts);
-[parametric_1, G_der1] = getParametricModel(y1,u1, Ts);
-[parametric_2, G_der2] = getParametricModel(y2,u2, Ts);
-[parametric_3, G_der3] = getParametricModel(y3,u3, Ts);
+% 
+% %% Load data
+% data = load("data_position.mat");
+% Ts = data.Ts;
+% 
+% y1 = data.data{1}.y;
+% u1 = data.data{1}.u;
+% 
+% y2 = data.data{2}.y;
+% u2 = data.data{2}.u;
+% 
+% y3 = data.data{3}.y;
+% u3 = data.data{3}.u;
+% 
+% 
+% %% Process data
+% 
+% Gf_1 = getNonParametricModel(y1,u1, Ts);
+% Gf_2 = getNonParametricModel(y2,u2, Ts);
+% Gf_3 = getNonParametricModel(y3,u3, Ts);
+% [parametric_1, G_der1] = getParametricModel(y1,u1, Ts);
+% [parametric_2, G_der2] = getParametricModel(y2,u2, Ts);
+% [parametric_3, G_der3] = getParametricModel(y3,u3, Ts);
 
 
 %% reduce model
@@ -46,7 +46,15 @@ aux2 = [0.1, 745];
 
 % more auxilliary poles
 aux3 = [0.35, 200];
-aux4 = [0.05, 730];
+aux4 = [0.2, 730];
+
+% Works well
+% aux1 = [0.1, 351];
+% aux2 = [0.1, 745];
+% 
+% % more auxilliary poles
+% aux3 = [0.35, 200];
+% aux4 = [0.05, 730];
 
 Pf1 = discretePolesFromWnZeta(aux1(1), aux1(2), Ts);
 Pf2 = discretePolesFromWnZeta(aux2(1), aux2(2), Ts);
@@ -109,7 +117,7 @@ yalmip('clear')
 R0 = R;
 S0 = S;
 
-nq = 5;
+nq = 10;
 Q = sdpvar(1,nq+1,'full');
 
 gamma = sdpvar(1);
@@ -233,6 +241,11 @@ if robQ < 1
 else
     fprintf('Q-param controller is NOT robust for multiplicative uncertainty.\n');
 end
+
+
+CL_Q = tf (conv(TQ,B),Pcl,Ts,'variable','z^-1');
+step(CL_Q);
+stepinfo(CL_Q)
 
 
 %% Helpers
