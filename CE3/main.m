@@ -314,26 +314,44 @@ for i = 1:length(models)
         i, norm_stacked_i, norm_W1S_i, norm_W2T_i);
 end
 
+%% Filters
+w = logspace(-1, log10(pi/Ts), 2000);
+s = tf('s');
+Ts = 0.002;
+
+m = 0.5;
+wb = 5;
+k = 0.95;
+eps = 1e-4;
+W1_inv = (k*s + eps)/(m*(s+wb));
+W1s = inv(W1_inv);
+w = logspace(-1, log10(pi/Ts), 2000);
+% bodemag(W1s, W2ss, w);
+
+W1z = c2d(W1s, Ts, 'tustin');
+W1z = ss(W1z);
+
 %% 2.4 Data-driven controller design
 if ~exist('Ts', 'var'), Ts = 0.002; end
 addpath('datadriven');
 yalmip('clear');
 
 omegas = unique([
-    logspace(log10(0.4), log10(pi/Ts), 200), ...
+    logspace(log10(0.04), log10(pi/Ts), 200), ...
     linspace(300, 400, 101), ...
     linspace(100, 1000, 101)
 ])';
 
 s = tf('s');
 wb_dd = 5.0;
-% W1_inv_dd = (0.95*s + 1e-4) / (0.5*(s + wb_dd));
-W1_inv_dd = (0.95*s + 1e-2) / (0.5*(s + wb_dd));
+W1_inv_dd = (0.95*s + 1e-4) / (0.5*(s + wb_dd));
+% W1_inv_dd = (0.95*s + 1e-2) / (0.5*(s + wb_dd));
 W1_dd = ss(c2d(inv(W1_inv_dd), Ts, 'tustin'));
+% W1_dd = W1z;
 
 W2s_dd = 10^(-10/20) * (s + 1) / (s/1000 + 1);
-% W2_dd = ss(c2d(W2s_dd, Ts, 'tustin'));
-W2_dd = W2ss;
+W2_dd = ss(c2d(W2s_dd, Ts, 'tustin'));
+% W2_dd = W2ss;
 
 w_dd = logspace(-1, log10(pi/Ts), 2000);
 rel_max_dd = max([ ...
@@ -389,7 +407,7 @@ syn = Synthesiser(Kobj);
 syn.add_Hinf_objective(H_S, omegas);
 syn.add_Hinf_constraint(H_T, omegas);
 syn.ensure_controller_stability(omegas);
-K_dd_mult = syn.synthesise('maxIter', 100).Controller;
+K_dd_mult = syn.synthesise('maxIter', 40).Controller;
 
 %%
 S_dd_mult = feedback(1, G_nom*K_dd_mult);
