@@ -1,26 +1,63 @@
+
+%% Load data
+data = load("data_position_copy.mat");
+Ts = data.Ts;
+
+y1 = data.data{1}.y;
+u1 = data.data{1}.u;
+
+y2 = data.data{2}.y;
+u2 = data.data{2}.u;
+
+y3 = data.data{3}.y;
+u3 = data.data{3}.u;
+
+
+%% Process data
+
+Gf_1 = getNonParametricModel(y1,u1, Ts);
+Gf_2 = getNonParametricModel(y2,u2, Ts);
+Gf_3 = getNonParametricModel(y3,u3, Ts);
+[parametric_1, G_der1] = getParametricModel(y1,u1, Ts);
+[parametric_2, G_der2] = getParametricModel(y2,u2, Ts);
+[parametric_3, G_der3] = getParametricModel(y3,u3, Ts);
+
+%% Compute weighting filter - W2 that bounds relative errors
+Gmm = stack(1, parametric_1, parametric_2, parametric_3); 
+% G_nom = (parametric_1 + parametric_2 + parametric_3) / 3;
+G1 = minreal(parametric_1);
+G2 = minreal(parametric_2);
+G3 = minreal(parametric_3);
+G_nom = minreal((G1 + G2 + G3) / 3);
+[Gu ,info] = ucover(Gmm, G_nom, N);
+W2opt = info.W1opt;
+W2ss = info.W1;
+
+%% Manual W1 design and scaling
+
+% s = tf('s');
 % 
-% %% Load data
-% data = load("data_position.mat");
-% Ts = data.Ts;
+% k  = 10^(-10/20);   % -10 dB low-frequency gain
+% wz = 1;
+% wp = 1000;
 % 
-% y1 = data.data{1}.y;
-% u1 = data.data{1}.u;
-% 
-% y2 = data.data{2}.y;
-% u2 = data.data{2}.u;
-% 
-% y3 = data.data{3}.y;
-% u3 = data.data{3}.u;
-% 
-% 
-% %% Process data
-% 
-% Gf_1 = getNonParametricModel(y1,u1, Ts);
-% Gf_2 = getNonParametricModel(y2,u2, Ts);
-% Gf_3 = getNonParametricModel(y3,u3, Ts);
-% [parametric_1, G_der1] = getParametricModel(y1,u1, Ts);
-% [parametric_2, G_der2] = getParametricModel(y2,u2, Ts);
-% [parametric_3, G_der3] = getParametricModel(y3,u3, Ts);
+% W2s = k*(s/wz + 1)/(s/wp + 1);
+% W2ss = ss(c2d(W2s, Ts, 'tustin'));
+
+s = tf('s');
+Ts = 0.002;
+
+m = 0.5;
+wb = 2;
+k = 1;
+eps = 1e-4;
+W1_inv = (k*s + eps)/(m*(s+wb));
+W1s = inv(W1_inv);
+w = logspace(-1, log10(pi/Ts), 2000);
+bodemag(W1s, W2ss, w);
+
+W1z = c2d(W1s, Ts, 'tustin');
+W1z = ss(W1z);
 
 
 %% reduce model
@@ -109,7 +146,18 @@ fprintf("||U||_inf = %.2f dB\n", U_inf_dB);
 
 
 %% W1
-
+% s = tf('s');
+% m = 0.5;
+% wb = 2.5;
+% k = 0.95;
+% eps = 1e-4;
+% W1_inv = (k*s + eps)/(m*(s+wb));
+% W1s = inv(W1_inv);
+% w = logspace(-1, log10(pi/Ts), 2000);
+% 
+% 
+% W1z = c2d(W1s, Ts, 'tustin');
+% W1z = ss(W1z);
 %% Q-parameterization using bounded real lemma
 
 yalmip('clear')
@@ -173,20 +221,6 @@ gamma_opt = value(gamma);
 R_opt = polyadd(R0, conv(A,Q_opt));
 S_opt = polyadd(S0, -conv(B,Q_opt));
 
-%% test if poles are same
-AS = conv(A,S_opt);
-BR = conv(B,R_opt);
-
-N = max([length(AS), length(BR), length(Pcl)]);
-AS(end+1:N) = 0;
-BR(end+1:N) = 0;
-
-Ptest = Pcl;
-Ptest(end+1:N) = 0;
-
-fprintf('error after Q-param = %.2e\n', norm(AS + BR - Ptest));
-
-
 %% Compare and plot
 S_yvQ = tf(conv(A,S_opt), Pcl, Ts);
 U_yvQ = tf(conv(A,R_opt), Pcl, Ts);
@@ -213,9 +247,11 @@ S_yvQ = tf(conv(A,S_opt), Pcl, Ts);
 U_yvQ = tf(conv(A,R_opt), Pcl, Ts);
 TQ    = tf(conv(B,R_opt), Pcl, Ts);
 
+W2T0 = norm(W2ss*T0, inf);
+W2TQ = norm(W2ss*TQ, inf);
+
 rob0 = norm(W2ss*T0, inf);
 robQ = norm(W2ss*TQ, inf);
-
 
 
 M0 = 1/norm(S_yv0, inf);
@@ -227,6 +263,9 @@ UQ = norm(U_yvQ, inf);
 W1S0 = norm(W1z*S_yv0, inf);
 W1SQ = norm(W1z*S_yvQ, inf);
 
+fprintf('Initial ||W2*T||_inf = %.4f\n', W2T0);
+fprintf('Q-param ||W2*T||_inf = %.4f\n', W2TQ);
+
 fprintf('Initial ||W1*S||_inf = %.4f\n', W1S0);
 fprintf('Q-param ||W1*S||_inf = %.4f\n', W1SQ);
 
@@ -236,16 +275,84 @@ fprintf('Q-param ||U||_inf = %.2f dB\n', 20*log10(UQ));
 fprintf('Initial modulus margin = %.4f\n', M0);
 fprintf('Q-param modulus margin = %.4f\n', MQ);
 
-if robQ < 1
-    fprintf('Q-param controller is robust for multiplicative uncertainty.\n');
-else
-    fprintf('Q-param controller is NOT robust for multiplicative uncertainty.\n');
-end
 
 
-CL_Q = tf (conv(TQ,B),Pcl,Ts,'variable','z^-1');
-step(CL_Q);
-stepinfo(CL_Q)
+
+
+%%
+STR = join ( compose ('%d', typecast (R0(:).' ,'int64 ') ) , ',') ;
+clipboard ('copy ', STR {1})
+
+%% Test
+w = logspace(log10(1e-3), log10(pi/Ts), 10000);
+
+Tfb_Q = tf(conv(B,R_opt), Pcl, Ts);     % feedback complementary sensitivity
+Tref_Q = tf(conv(B,T), Pcl, Ts);        % reference tracking transfer
+
+W2T_mag = squeeze(abs(freqresp(W2ss*Tfb_Q, w)));
+
+[peak, idx] = max(W2T_mag);
+
+fprintf('Peak ||W2*T_feedback|| = %.4f at %.2f rad/s\n', peak, w(idx));
+fprintf('dcgain reference transfer = %.8f\n', dcgain(Tref_Q));
+fprintf('dcgain feedback T = %.8f\n', dcgain(Tfb_Q));
+fprintf('dcgain W2 = %.4f\n', dcgain(W2ss));
+fprintf('||W2||_inf = %.4f\n', norm(W2ss, inf));
+
+figure;
+semilogx(w, 20*log10(W2T_mag), 'LineWidth', 2); hold on;
+yline(0, '--');
+grid on;
+xlabel('Frequency [rad/s]');
+ylabel('|W2*T_{feedback}| [dB]');
+title('Robust stability check');
+
+
+w_peak = 89.63;
+
+W2_peak = abs(freqresp(W2ss, w_peak));
+T_peak  = abs(freqresp(TQ, w_peak));
+
+fprintf('|W2| at peak = %.4f = %.2f dB\n', W2_peak, 20*log10(W2_peak));
+fprintf('|T|  at peak = %.4f = %.2f dB\n', T_peak, 20*log10(T_peak));
+fprintf('|W2*T|       = %.4f = %.2f dB\n', W2_peak*T_peak, 20*log10(W2_peak*T_peak));
+fprintf('|W2^-1|      = %.4f = %.2f dB\n', 1/W2_peak, 20*log10(1/W2_peak));
+
+w = logspace(log10(1e-3), log10(pi/Ts), 10000);
+
+rel_1 = minreal((parametric_1 - G_nom)/G_nom);
+rel_2 = minreal((parametric_2 - G_nom)/G_nom);
+rel_3 = minreal((parametric_3 - G_nom)/G_nom);
+
+rel_1_mag = squeeze(abs(freqresp(rel_1, w)));
+rel_2_mag = squeeze(abs(freqresp(rel_2, w)));
+rel_3_mag = squeeze(abs(freqresp(rel_3, w)));
+W2_mag    = squeeze(abs(freqresp(W2ss, w)));
+
+figure;
+loglog(w, rel_1_mag, 'LineWidth', 1.5); hold on;
+loglog(w, rel_2_mag, 'LineWidth', 1.5);
+loglog(w, rel_3_mag, 'LineWidth', 1.5);
+loglog(w, W2_mag, 'k--', 'LineWidth', 2);
+grid on;
+xlabel('Frequency [rad/s]');
+ylabel('Magnitude');
+legend('rel_1', 'rel_2', 'rel_3', 'W2');
+title('Relative uncertainty and W2 bound');
+
+%% test if poles are same
+AS = conv(A,S_opt);
+BR = conv(B,R_opt);
+
+N = max([length(AS), length(BR), length(Pcl)]);
+AS(end+1:N) = 0;
+BR(end+1:N) = 0;
+
+Ptest = Pcl;
+Ptest(end+1:N) = 0;
+
+fprintf('error after Q-param = %.2e\n', norm(AS + BR - Ptest));
+
 
 
 %% Helpers
@@ -424,12 +531,16 @@ end
 
 %% Functions
 function G = getNonParametricModel(y, u, Ts)
+    y = y(:);
+    u = u(:);
     Z = detrend (iddata (y , u , Ts , 'Period', 8191) ) ;
     freqs = ( pi /4096: pi /4096: pi ) / Ts;
     G = spa(Z , 8191 , freqs );
 end
 
 function [G_Par, G_derivative] = getParametricModel(y,u, Ts)
+    y = y(:);
+    u = u(:);
     y_derivative = lsim(1 - tf('z', Ts )^(-1),y);
     Z = detrend(iddata(y_derivative, u , Ts , 'Period', 8191)) ;
     z = tf('z', Ts );
