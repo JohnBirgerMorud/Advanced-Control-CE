@@ -41,7 +41,7 @@ nyquistplot (G_der1, freqs, opts, 'sd', 2.45) ;
 %% W2 from ucover (multiplicative uncertainty)
 Gmm = stack(1, parametric_1, parametric_2, parametric_3);
 G_nom = (parametric_1 + parametric_2 + parametric_3) / 3;
-N = 6;
+N = 10;
 [~, info] = ucover(Gmm, G_nom, N);
 W2opt = info.W1opt;
 % W2ss = ss(info.W1);
@@ -55,14 +55,14 @@ rel_max = max([ ...
     squeeze(abs(freqresp(rel_2, w))), ...
     squeeze(abs(freqresp(rel_3, w)))], [], 2);
 
-W2_mag = squeeze(abs(freqresp(W2ss, w)));
+W2_mag = squeeze(abs(freqresp(W2opt, w)));
 scale = 1.1 * max(1, max(rel_max ./ W2_mag(:)));
 W2ss = scale * W2ss;
 fprintf('W2 order=%d, scale=%.4f, max violation=%.4e\n', N, scale, ...
     max(rel_max - squeeze(abs(freqresp(W2ss, w)))));
 
 figure;
-bodemag(rel_1, rel_2, rel_3, W2ss, w);
+bodemag(rel_1, rel_2, rel_3, W2opt, w);
 grid on;
 legend('rel 1', 'rel 2', 'rel 3', 'W_2');
 title('Multiplicative uncertainty bound');
@@ -351,7 +351,7 @@ W1_dd = ss(c2d(inv(W1_inv_dd), Ts, 'tustin'));
 
 W2s_dd = 10^(-10/20) * (s + 1) / (s/1000 + 1);
 W2_dd = ss(c2d(W2s_dd, Ts, 'tustin'));
-% W2_dd = W2ss;
+% W2_dd = ss(W2opt);
 
 w_dd = logspace(-1, log10(pi/Ts), 2000);
 rel_max_dd = max([ ...
@@ -371,7 +371,13 @@ if any(abs(pole(feedback(G_nom * K_init, 1))) >= 1)
     end
 end
 
+%%
+w_fit = logspace(log10(1e-3), log10(300), 1000);
 
+W2opt_fitdata = interp(W2opt, w_fit);
+Nw2 = 6;
+W2_dd = fitfrd(W2opt_fitdata, Nw2, 0);
+W2_dd = ss(W2_dd);
 
 %% 2.4.1 Multiplicative uncertainty
 % G = [W1_dd, -W1_dd*G_nom; 
@@ -396,7 +402,7 @@ G_T = [ 0,      W2_dd*G_nom;
 % P_rs   = mktito([tf(0, 1, Ts), W2_dd*G_nom; tf(1, 1, Ts), -G_nom], 1, 1);
 H_S = mktito(G_S, ny, nu);
 H_T = mktito(G_T, ny, nu);
-H_mix = mktito(G_mix, ny, nu);
+% H_mix = mktito(G_mix, ny, nu);
 
 yalmip('clear');
 Kobj = datadriven.Controller.SS(ctr_order, ny, nu, Ts);
@@ -407,7 +413,7 @@ syn = Synthesiser(Kobj);
 syn.add_Hinf_objective(H_S, omegas);
 syn.add_Hinf_constraint(H_T, omegas);
 syn.ensure_controller_stability(omegas);
-K_dd_mult = syn.synthesise('maxIter', 40).Controller;
+K_dd_mult = syn.synthesise.Controller;
 
 %%
 S_dd_mult = feedback(1, G_nom*K_dd_mult);
@@ -428,20 +434,179 @@ bodeValidationPlotForReport( ...
 );
 
 %% 2.4.2 Multimodel uncertainty
-wb_dd_mm = 8;
-W1_dd_mm = ss(c2d(inv((s + 1e-4) / (0.5*(s + wb_dd_mm))), Ts, 'tustin'));
+% wb_dd_mm = 2;
+% W1_dd_mm = ss(c2d(inv((s) / ((s + wb_dd_mm))), Ts, 'tustin'));
+
+wb_dd_mm = 10.0;
+eps_W1_mm = 1e-3;
+
+W1_inv_dd_mm = (s + eps_W1_mm) / (0.2*(s + wb_dd_mm));
+W1_dd_mm = ss(c2d(inv(W1_inv_dd_mm), Ts, 'tustin'));
+
 P_mm = stack(1, ...
-    mktito([W1_dd_mm, -W1_dd_mm*parametric_1; tf(1, 1, Ts), -parametric_1], 1, 1), ...
-    mktito([W1_dd_mm, -W1_dd_mm*parametric_2; tf(1, 1, Ts), -parametric_2], 1, 1), ...
-    mktito([W1_dd_mm, -W1_dd_mm*parametric_3; tf(1, 1, Ts), -parametric_3], 1, 1));
+    mktito([W1_dd_mm, -W1_dd_mm*parametric_1; ...
+            1,          -parametric_1], 1, 1), ...
+    ...
+    mktito([W1_dd_mm, -W1_dd_mm*parametric_2; ...
+            1,          -parametric_2], 1, 1), ...
+    ...
+    mktito([W1_dd_mm, -W1_dd_mm*parametric_3; ...
+            1,          -parametric_3], 1, 1));
 
 yalmip('clear');
-Kobj = datadriven.Controller.SS(5, 1, 1, Ts);
+Kobj = datadriven.Controller.SS(4, 1, 1, Ts);
 Kobj.setinitial(K_init);
 syn = Synthesiser(Kobj);
-syn.add_Hinf_objective(P_mm, omegas);
+syn.add_Hinf_objective(P_mm, omegas)
+% syn.add_Hinf_constraint(P_mm, omegas);
 syn.ensure_controller_stability(omegas);
-K_dd_mm = syn.synthesise('maxIter', 40).Controller;
+K_dd_mm = syn.synthesise.Controller;
+
+%% Transfer to RST
+%% Convert state-space controller K_dd_mm to RST
+
+tol = 1e-9;
+
+% Convert controller to transfer function
+K_tf = minreal(tf(K_dd_mm), tol);
+
+% Get numerator/denominator
+[R, S] = tfdata(K_tf, 'v');
+
+% Pad numerator if needed so coefficients correspond to q^-1 powers
+if length(R) < length(S)
+    R = [zeros(1, length(S)-length(R)), R];
+end
+
+% Normalize so S(1) = 1
+R = R / S(1);
+S = S / S(1);
+T = sum(R);
+
+% Clean tiny numerical coefficients
+R(abs(R) < tol) = 0;
+S(abs(S) < tol) = 0;
+
+% Build equivalent RST feedback controller
+K_rst = tf(R, S, Ts, 'variable', 'z^-1');
+
+disp('R polynomial:');
+disp(R);
+
+disp('S polynomial:');
+disp(S);
+
+disp('Check K_rst:');
+disp(K_rst);
+
+%%
+%% Test RST step response
+
+tol = 1e-9;
+
+G_reduced = reduce(G_der2, 5) / (1-tf('z',Ts)^-1);
+[B,A] = tfdata(G_reduced,'v');
+
+% Make sure all polynomials are row vectors
+A = A(:).';
+B = B(:).';
+R = R(:).';
+S = S(:).';
+
+% Clean tiny numerical values
+A(abs(A) < tol) = 0;
+B(abs(B) < tol) = 0;
+R(abs(R) < tol) = 0;
+S(abs(S) < tol) = 0;
+
+% Closed-loop characteristic polynomial
+Pcl = conv(A,S) + conv(B,R);
+CL = tf (conv(T,B),Pcl,Ts,'variable','z^-1');
+step(CL);
+
+% Print info
+info_rst = stepinfo(CL);
+
+fprintf('dcgain(CL_rst) = %.8f\n', dcgain(CL));
+fprintf('Settling time = %.4f s\n', info_rst.SettlingTime);
+fprintf('Overshoot = %.2f %%\n', info_rst.Overshoot);
+fprintf('Rise time = %.4f s\n', info_rst.RiseTime);
+
+% Check closed-loop poles
+poles_rst = pole(CL);
+
+fprintf('\nMax closed-loop pole magnitude = %.6f\n', max(abs(poles_rst)));
+
+if all(abs(poles_rst) < 1)
+    fprintf('RST closed loop is stable.\n');
+else
+    fprintf('RST closed loop is NOT stable.\n');
+end
+
+%% 
+STR = join(compose('%d', typecast(double(R(:).'), 'int64')), ',');
+clipboard('copy', STR{1});
+
+%%
+models = {parametric_1, parametric_2, parametric_3};
+names  = {'Model 1', 'Model 2', 'Model 3'};
+
+W1S_vals = zeros(3,1);
+settling_vals = zeros(3,1);
+overshoot_vals = zeros(3,1);
+dcgain_vals = zeros(3,1);
+stable_vals = false(3,1);
+
+figure; hold on;
+modulus_vals = zeros(3,1);
+
+for i = 1:3
+    Gi = models{i};
+
+    Si = minreal(feedback(1, Gi*K_dd_mm));
+    Ti = minreal(feedback(Gi*K_dd_mm, 1));
+    Ui = minreal(feedback(K_dd_mm, Gi));
+
+    % Stability check
+    stable_vals(i) = all(abs(pole(Ti)) < 1);
+
+    % Robust performance check
+    W1S_vals(i) = norm(W1_dd_mm*Si, inf);
+
+    % Modulus margin
+    modulus_vals(i) = 1 / norm(Si, inf);
+
+    % Step response information
+    info_i = stepinfo(Ti);
+    settling_vals(i) = info_i.SettlingTime;
+    overshoot_vals(i) = info_i.Overshoot;
+    dcgain_vals(i) = dcgain(Ti);
+
+    % Plot step
+    step(Ti, 5);
+
+    fprintf('\n%s:\n', names{i});
+    fprintf('  Stable: %d\n', stable_vals(i));
+    fprintf('  ||W1*S||_inf = %.4f\n', W1S_vals(i));
+    fprintf('  Modulus margin = %.4f\n', modulus_vals(i));
+    fprintf('  Settling time = %.4f s\n', settling_vals(i));
+    fprintf('  Overshoot = %.2f %%\n', overshoot_vals(i));
+    fprintf('  dcgain(T) = %.4f\n', dcgain_vals(i));
+    fprintf('  ||U||_inf = %.2f dB\n', 20*log10(norm(Ui, inf)));
+end
+
+grid on;
+legend(names);
+title('Multimodel closed-loop step responses');
+xlabel('Time [s]');
+ylabel('Output');
+
+
+%%
+G_tf = minreal(tf(G_nom));
+G_tf.Variable = 'z^-1';
+K_tf = minreal(tf(K_dd_mm));
+K_tf.Variable = 'z^-1';
 
 S_dd_mm = feedback(1, G_nom*K_dd_mm);
 T_dd_mm = feedback(G_nom*K_dd_mm, 1);
@@ -559,9 +724,9 @@ function [G_Par, G_derivative] = getParametricModel(y,u, Ts)
     Z = detrend(iddata(y_derivative, u , Ts , 'Period', 8191)) ;
     z = tf('z', Ts );
     G_derivative = oe(Z , [10 , 10 , 1]);
-    alpha = 0.999;
-    G_Par = G_derivative / (1 - alpha*z^-1);
-    %G_Par = G_derivative / (1 - z ^ -1);
+    % alpha = 0.999;
+    % G_Par = G_derivative / (1 - alpha*z^-1);
+    G_Par = G_derivative / (1 - z ^ -1);
 end
 
 
